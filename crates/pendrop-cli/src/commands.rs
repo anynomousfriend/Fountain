@@ -1,3 +1,4 @@
+use crate::mcp;
 use clap::{Args, Parser, Subcommand};
 use pendrop_core::db::Database;
 use pendrop_core::model::{ListFilter, NotebookNode, PendropError, SearchQuery, Status};
@@ -355,10 +356,8 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                 }
             }
         }
-        Command::Mcp(_args) => {
-            return Err(PendropError::InvalidInput(
-                "MCP server will be implemented in Phase 3".into(),
-            ));
+        Command::Mcp(args) => {
+            mcp::run_stdio(&config, args.workspace)?;
         }
     }
 
