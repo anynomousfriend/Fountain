@@ -6,6 +6,7 @@ use pendrop_core::sync::{
     self, CreateNoteInput, PinMode, sanitize_notebook_subpath,
 };
 use pendrop_core::PendropConfig;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// Minimal Markdown note-taking engine and MCP server.
@@ -204,13 +205,13 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&report)?;
             } else {
-                println!(
+                emit_line(&format!(
                     "Initialized pendrop vault at {} (welcome={}, added={}, unchanged={})",
                     report.notes_dir,
                     report.created_welcome_note,
                     report.sync.added,
                     report.sync.unchanged
-                );
+                ))?;
             }
         }
         Command::Notebooks(args) => {
@@ -221,7 +222,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&tree)?;
             } else {
-                print_notebook_tree(&tree, 0);
+                print_notebook_tree(&tree, 0)?;
             }
         }
         Command::List(args) => {
@@ -239,7 +240,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             } else {
                 for note in &notes {
                     let pin = if note.pinned { "*" } else { " " };
-                    println!(
+                    emit_line(&format!(
                         "{} [{}] {} ({}/{}) - {}",
                         pin,
                         note.status,
@@ -247,7 +248,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                         note.tasks_done,
                         note.tasks_total,
                         note.path
-                    );
+                    ))?;
                 }
             }
         }
@@ -267,10 +268,10 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                 print_json(&hits)?;
             } else {
                 for hit in &hits {
-                    println!(
+                    emit_line(&format!(
                         "[{}] {} ({}) :: {}",
                         hit.note.status, hit.note.title, hit.note.path, hit.match_snippet
-                    );
+                    ))?;
                 }
             }
         }
@@ -292,9 +293,9 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&created)?;
             } else if let Some(abs) = &created.abs_path {
-                println!("{abs}");
+                emit_line(abs)?;
             } else {
-                println!("{}", created.path);
+                emit_line(&created.path)?;
             }
         }
         Command::SetStatus(args) => {
@@ -304,7 +305,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&updated)?;
             } else {
-                println!("Updated {} status -> {}", updated.path, updated.status);
+                emit_line(&format!("Updated {} status -> {}", updated.path, updated.status))?;
             }
         }
         Command::Pin(args) => {
@@ -320,7 +321,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&updated)?;
             } else {
-                println!("Updated {} pinned -> {}", updated.path, updated.pinned);
+                emit_line(&format!("Updated {} pinned -> {}", updated.path, updated.pinned))?;
             }
         }
         Command::Delete(args) => {
@@ -329,9 +330,9 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&deleted)?;
             } else if let Some(dest) = &deleted.trashed_to {
-                println!("Moved {} -> {}", deleted.path, dest);
+                emit_line(&format!("Moved {} -> {}", deleted.path, dest))?;
             } else {
-                println!("Permanently deleted {}", deleted.path);
+                emit_line(&format!("Permanently deleted {}", deleted.path))?;
             }
         }
         Command::Sync(args) => {
@@ -339,7 +340,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
             if cli.json {
                 print_json(&report)?;
             } else {
-                println!(
+                emit_line(&format!(
                     "Synced {}: added={}, updated={}, deleted={}, unchanged={}, injected={}, backfilled={}, dedup={}, warnings={}",
                     config.notes_dir.display(),
                     report.added,
@@ -350,7 +351,7 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                     report.frontmatter_backfilled,
                     report.ids_deduplicated,
                     report.warnings.len()
-                );
+                ))?;
                 for w in &report.warnings {
                     eprintln!("warning [{}]: {}", w.path, w.message);
                 }
@@ -395,15 +396,23 @@ fn parse_opt_notebook(raw: Option<String>) -> Result<Option<String>, PendropErro
     }
 }
 
-fn print_json<T: serde::Serialize>(value: &T) -> Result<(), PendropError> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
+fn emit_line(line: &str) -> Result<(), PendropError> {
+    let mut out = io::stdout().lock();
+    match writeln!(out, "{line}") {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(PendropError::Io(err)),
+    }
 }
 
-fn print_notebook_tree(node: &NotebookNode, depth: usize) {
+fn print_json<T: serde::Serialize>(value: &T) -> Result<(), PendropError> {
+    emit_line(&serde_json::to_string_pretty(value)?)
+}
+
+fn print_notebook_tree(node: &NotebookNode, depth: usize) -> Result<(), PendropError> {
     let indent = "  ".repeat(depth);
     let label = if node.path.is_empty() { "All Notes" } else { &node.name };
-    println!(
+    emit_line(&format!(
         "{}{} ({} total, {} direct | active={}, on_hold={}, completed={}, dropped={})",
         indent,
         label,
@@ -413,8 +422,9 @@ fn print_notebook_tree(node: &NotebookNode, depth: usize) {
         node.status_counts.on_hold,
         node.status_counts.completed,
         node.status_counts.dropped
-    );
+    ))?;
     for child in &node.children {
-        print_notebook_tree(child, depth + 1);
+        print_notebook_tree(child, depth + 1)?;
     }
+    Ok(())
 }
