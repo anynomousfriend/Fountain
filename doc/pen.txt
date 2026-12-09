@@ -1,0 +1,129 @@
+*pen.txt*  Minimal Inkdrop-inspired Markdown notes for Neovim (`pendrop`)
+
+==============================================================================
+CONTENTS                                                      *pen-contents*
+
+  1. Introduction ................................. |pen-intro|
+  2. Commands ..................................... |pen-commands|
+  3. Keymaps ...................................... |pen-keymaps|
+  4. Configuration ................................ |pen-config|
+  5. MCP Integration .............................. |pen-mcp|
+
+==============================================================================
+1. INTRODUCTION                                                  *pen-intro*
+
+`pen.nvim` is the Neovim frontend for `pendrop`, a plain-file Markdown
+knowledge base backed by a single Rust binary (`pendrop`) with SQLite FTS5
+search, nested subdirectories as notebooks, GFM task tracking, and a built-in
+MCP stdio server.
+
+On first launch, `require("pen").setup()` locates the compiled `pendrop` binary,
+initializes `$XDG_DATA_HOME/pendrop/notes` (creating a sample `welcome.md`),
+and keeps the SQLite cache in sync asynchronously on `:w`.
+
+==============================================================================
+2. COMMANDS                                                   *pen-commands*
+
+                                                                       *:Pen*
+:Pen [notebook]
+    Toggle the 3-pane workspace in a dedicated tabpage:
+    - Left pane: `All Notes`, status filters, and collapsible notebooks.
+    - Middle pane: note cards with status icons, `[done/total]` tasks, and tags.
+    - Right pane: standard Markdown buffer (`:w` triggers async `pendrop sync`).
+    Pass an optional [notebook] to open locked to that workspace subtree.
+
+                                                                 *:PenSearch*
+:PenSearch [query]
+    Fuzzy search notes using `telescope.nvim`, `snacks.nvim`, or
+    `vim.ui.select` fallback. Automatically respects the active `:PenWorkspace`
+    scope when set.
+
+                                                                    *:PenNew*
+:PenNew [title]
+    Create a new Markdown note with ULID frontmatter. Prompts interactively if
+    [title] is omitted. Uses the active notebook/workspace as default target.
+
+                                                              *:PenWorkspace*
+:PenWorkspace [notebook]
+:PenWorkspace!
+    Lock the notebook sidebar, note list, and `:PenSearch` to [notebook].
+    Without arguments, opens a workspace selector. With `!`, clears the lock.
+
+                                                                   *:PenSync*
+:PenSync[!]
+    Run incremental directory sync (`!` forces a full re-index of all notes).
+
+                                                                    *:PenZen*
+:PenZen
+    Toggle distraction-free mode inside the Pen tabpage by hiding/restoring
+    the notebook and note list sidebars.
+
+                                                                *:checkhealth*
+:checkhealth pen
+    Verify Neovim version, `pendrop` binary, Cargo availability, notes
+    directory writability, SQLite FTS5 health, and optional plugins.
+
+==============================================================================
+3. KEYMAPS                                                     *pen-keymaps*
+
+Global default keymaps (overridable via `opts.keymaps`):
+    `<leader>pp`    Toggle `:Pen` workspace
+    `<leader>ps`    Fuzzy search (`:PenSearch`)
+    `<leader>pn`    Create new note (`:PenNew`)
+    `<leader>pw`    Select workspace (`:PenWorkspace`)
+    `<leader>pz`    Toggle distraction-free mode (`:PenZen`)
+
+Left Pane (Notebooks):
+    `<CR>`          Apply filter / open notebook
+    `<Tab>` / `za`  Collapse or expand nested notebook
+    `n`             New note inside highlighted notebook
+    `W`             Switch or clear workspace lock
+    `r`             Sync and refresh panes
+    `<C-l>`         Focus note list
+    `q`             Close Pen tabpage
+
+Middle Pane (Note List):
+    `<CR>`          Open note in editor pane
+    `P`             Toggle live preview on cursor move
+    `s`             Change note status (`active`, `on_hold`, `completed`, ...)
+    `p`             Toggle pinned status
+    `n`             Create new note
+    `d`             Move note to `.trash/` (with confirmation)
+    `/`             Filter list with FTS5 search query
+    `r`             Sync and refresh panes
+    `<C-h>` / `<C-l>` Focus Left / Right pane
+    `q`             Close Pen tabpage
+
+==============================================================================
+4. CONFIGURATION                                                *pen-config*
+
+Default `require("pen").setup(opts)` options: >lua
+    require("pen").setup({
+      notes_dir = nil,        -- Override $PENDROP_NOTES_DIR / XDG notes dir
+      db_path = nil,          -- Override SQLite index path
+      binary = nil,           -- Explicit path to `pendrop` binary
+      icons = "nerd",         -- "nerd" | "ascii" | custom icon table
+      preview_on_move = false,
+      panes = {
+        notebooks_width = 26,
+        notes_width = 38,
+      },
+      keymaps = {
+        toggle = "<leader>pp",
+        search = "<leader>ps",
+        new = "<leader>pn",
+        workspace = "<leader>pw",
+        zen = "<leader>pz",
+      },
+    })
+<
+
+==============================================================================
+5. MCP INTEGRATION                                                 *pen-mcp*
+
+Run `pendrop mcp` (or `pendrop mcp --workspace <notebook>`) to expose
+`search_notes`, `read_note`, `create_note`, `update_note_status`, and
+`list_notebooks` over stdio JSON-RPC 2.0 to Claude Code, Cursor, or other
+MCP clients.
+
+vim:tw=78:ts=8:ft=help:norl:
