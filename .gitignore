@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# SQLite & local caches
+*.db
+*.db-shm
+*.db-wal
+
+# OS & editor swap files
+.DS_Store
+*.swp
+*~
