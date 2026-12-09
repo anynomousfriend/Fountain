@@ -1,0 +1,81 @@
+# CLI & Query Usage (`pendrop`)
+
+## Global Options
+
+All subcommands accept the following flags (either before or after the subcommand name):
+
+- `--notes-dir <PATH>`: Override notes root directory (defaults to `$PENDROP_NOTES_DIR` or `$XDG_DATA_HOME/pendrop/notes`).
+- `--db-path <PATH>`: Override SQLite index cache path (defaults to `$PENDROP_DB_PATH` or `$XDG_CACHE_HOME/pendrop/index.db`).
+- `--json`: Output machine-readable JSON on `stdout` (errors emit `{"error":"..."}` on `stderr` with exit code `1`).
+
+---
+
+## Subcommands
+
+### `pendrop init`
+Creates the notes directory, writes a sample `welcome.md` if no Markdown notes exist yet, and builds the SQLite index. Idempotent.
+
+### `pendrop notebooks [--workspace <PATH>] [--json]`
+Returns the nested notebook tree with recursive `note_count`, `direct_count`, and per-status counts (`active`, `on_hold`, `completed`, `dropped`, `none`).
+
+### `pendrop list [OPTIONS] [--json]`
+Lists notes sorted with `pinned: true` first, then `updated_at DESC`.
+- `--workspace <PATH>`: Recursively scope to `<PATH>` and its descendant sub-notebooks.
+- `--notebook <PATH>`: Filter to a specific notebook directory (`""` for root).
+- `--recursive`: Include descendant sub-notebooks when filtering by `--notebook`.
+- `--status <STATUS>`: Filter by `active`, `on_hold`, `completed`, `dropped`, or `none`.
+- `--tag <TAG>`: Filter by exact tag.
+
+### `pendrop search <QUERY> [OPTIONS] [--json]`
+Searches `title`, `body`, and `tags` using SQLite FTS5 (`bm25` ranking + `match_snippet`).
+- Default query parsing tokenizes punctuation (e.g. `oauth-refresh`) into safe prefix terms (`"oauth"* "refresh"*`).
+- `--raw-fts`: Pass `<QUERY>` directly to FTS5 `MATCH`.
+- `--workspace <PATH>`, `--notebook <PATH>`, `--recursive`, `--status <STATUS>`, `--limit <N>`.
+
+### `pendrop new <TITLE> [OPTIONS] [--json]`
+Creates a slugified `.md` file with ULID YAML frontmatter, indexes it immediately, and prints the absolute file path (or full `NoteMetadata` JSON including `abs_path`).
+- `--notebook <PATH>`: Target notebook subdirectory relative to notes root.
+- `--status <STATUS>`: Initial status (default `none`).
+- `--tags <A,B>`: Comma-separated tag list.
+- `--body <TEXT>`: Initial Markdown body.
+- `--pin`: Create note pinned.
+
+### `pendrop set-status <TARGET> <STATUS> [--json]`
+Updates YAML frontmatter `status` and `updated_at` in-place while preserving custom YAML keys and exact body bytes. `<TARGET>` accepts a ULID, relative path, or unique filename.
+
+### `pendrop pin <TARGET> [--unpin | --toggle] [--json]`
+Updates YAML frontmatter `pinned` and `updated_at` in-place.
+
+### `pendrop delete <TARGET> [--hard] [--json]`
+Moves `<TARGET>` to `<notes_dir>/.trash/` and removes it from SQLite. Pass `--hard` to delete permanently from disk.
+
+### `pendrop sync [--full] [--json]`
+Reconciles disk files with `index.db` using `(mtime_ns, size)` incremental detection (`--full` forces re-parsing all files). Auto-injects missing frontmatter, backfills partial frontmatter, deduplicates copied ULIDs, and reports warnings for malformed YAML files without overwriting them.
+
+---
+
+## JSON Schema Examples
+
+### `NoteMetadata` (`pendrop list --json`, `pendrop new --json`, `pendrop set-status --json`)
+```json
+{
+  "id": "01J9X...",
+  "path": "work/backend/fix-oauth-token-refresh.md",
+  "abs_path": "/home/user/.local/share/pendrop/notes/work/backend/fix-oauth-token-refresh.md",
+  "notebook": "work/backend",
+  "title": "Fix OAuth token refresh",
+  "status": "active",
+  "tags": ["rust", "auth"],
+  "pinned": false,
+  "tasks_done": 1,
+  "tasks_total": 2,
+  "snippet": "Context ...",
+  "created_at": "2026-01-15T10:00:00Z",
+  "updated_at": "2026-01-15T11:30:00Z"
+}
+```
+
+### `SearchHit` (`pendrop search ... --json`)
+Extends `NoteMetadata` with:
+- `"rank"`: `f64` BM25 score (lower/more negative = stronger match)
+- `"match_snippet"`: Highlighted FTS5 match snippet

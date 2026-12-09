@@ -2,18 +2,18 @@
 
 ## Workspace Layout
 
-- `crates/ink-core`: Pure Rust library handling XDG path resolution, YAML frontmatter parsing/patching, GFM task counting, SQLite + FTS5 indexing, and directory synchronization.
-- `crates/ink-cli`: Single `ink` executable wrapping `ink-core` with `--json` CLI subcommands and a line-delimited JSON-RPC 2.0 MCP server (`ink mcp`).
-- `lua/ink/`, `plugin/ink.lua`, `doc/ink.txt`: Self-contained Neovim plugin (`ink.nvim`) communicating asynchronously with `ink` via `vim.system()`.
+- `crates/pendrop-core`: Pure Rust library handling XDG path resolution, YAML frontmatter parsing/patching, GFM task counting, SQLite + FTS5 indexing, and directory synchronization.
+- `crates/pendrop-cli`: Single `pendrop` executable wrapping `pendrop-core` with `--json` CLI subcommands and a line-delimited JSON-RPC 2.0 MCP server (`pendrop mcp`).
+- `lua/pen/`, `plugin/pen.lua`, `doc/pen.txt`: Self-contained Neovim plugin (`pen.nvim`) communicating asynchronously with `pendrop` via `vim.system()`.
 
 ## Storage & Path Resolution
 
 1. **Notes Root (`notes_dir`):**
-   - Precedence: `--notes-dir` > `$INK_NOTES_DIR` > `$XDG_DATA_HOME/ink/notes` > `~/.local/share/ink/notes`.
+   - Precedence: `--notes-dir` > `$PENDROP_NOTES_DIR` > `$XDG_DATA_HOME/pendrop/notes` > `~/.local/share/pendrop/notes`.
    - Subdirectories map directly to nested notebooks (e.g. `work/backend/auth.md` -> notebook `work/backend`).
    - Hidden files and directories (`.`-prefixed such as `.git/` and `.trash/`) and non-`.md` files are ignored during sync.
 2. **SQLite Cache (`db_path`):**
-   - Precedence: `--db-path` > `$INK_DB_PATH` > `$XDG_CACHE_HOME/ink/index.db` (default vault) or `$XDG_CACHE_HOME/ink/vaults/<sha256_prefix>.db` (custom `--notes-dir` / `$INK_NOTES_DIR` overrides).
+   - Precedence: `--db-path` > `$PENDROP_DB_PATH` > `$XDG_CACHE_HOME/pendrop/index.db` (default vault) or `$XDG_CACHE_HOME/pendrop/vaults/<sha256_prefix>.db` (custom `--notes-dir` / `$PENDROP_NOTES_DIR` overrides).
 
 ## YAML Frontmatter & Graceful Parsing
 
@@ -39,7 +39,7 @@ updated_at: "2026-01-15T11:30:00Z"
 
 ## SQLite + FTS5 Schema
 
-`ink-core` uses `rusqlite` (`bundled`) with external-content FTS5 (`content='notes'`, `content_rowid='rowid'`) and `porter unicode61` tokenization:
+`pendrop-core` uses `rusqlite` (`bundled`) with external-content FTS5 (`content='notes'`, `content_rowid='rowid'`) and `porter unicode61` tokenization:
 
 - `notes`: Metadata, `body`, `tags_text`, `mtime_ns`, and `size` for sub-second incremental sync.
 - `note_tags`: Normalized `(note_id, tag)` pairs with `ON DELETE CASCADE`.
