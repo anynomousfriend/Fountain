@@ -12,7 +12,7 @@ Fast, minimal, Inkdrop-inspired Markdown note-taking system and agentic knowledg
 
 - [x] **Phase 1:** Cargo workspace & `pendrop-core` (`config`, `model`, YAML frontmatter parser, GFM task counter, SQLite FTS5 index)
 - [x] **Phase 2:** Incremental `mtime` directory sync & `pendrop` CLI (`--json`)
-- [ ] **Phase 3:** Built-in stdio MCP server (`pendrop mcp`)
+- [x] **Phase 3:** Built-in stdio MCP server (`pendrop mcp`)
 - [ ] **Phase 4:** Plug-and-play Neovim plugin (`pen.nvim`)
 
 ## Documentation

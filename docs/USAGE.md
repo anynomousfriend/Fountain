@@ -79,3 +79,48 @@ Reconciles disk files with `index.db` using `(mtime_ns, size)` incremental detec
 Extends `NoteMetadata` with:
 - `"rank"`: `f64` BM25 score (lower/more negative = stronger match)
 - `"match_snippet"`: Highlighted FTS5 match snippet
+
+---
+
+## MCP Server (`pendrop mcp`)
+
+Start the Model Context Protocol JSON-RPC 2.0 server over `stdio` (optionally scoped to a workspace subtree):
+
+```bash
+pendrop mcp
+# Or scoped to a single notebook subtree:
+pendrop mcp --workspace work/backend
+```
+
+### Exposed Tools
+1. **`search_notes`**: `{ query: string, notebook?: string, status?: string, limit?: number }`
+2. **`read_note`**: `{ id_or_path: string }`
+3. **`create_note`**: `{ title: string, body: string, notebook?: string, status?: string, tags?: string[] }`
+4. **`update_note_status`**: `{ id_or_path: string, status: "active" | "on_hold" | "completed" | "dropped" | "none" }`
+5. **`list_notebooks`**: `{}`
+
+### Client Setup (Claude Code / Cursor)
+
+**Claude Code (`~/.claude.json` or `.mcp.json`):**
+```json
+{
+  "mcpServers": {
+    "pendrop": {
+      "command": "/path/to/pendrop",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Cursor (`.cursor/mcp.json`):**
+```json
+{
+  "mcpServers": {
+    "pendrop": {
+      "command": "/path/to/pendrop",
+      "args": ["mcp", "--workspace", "work"]
+    }
+  }
+}
+```
