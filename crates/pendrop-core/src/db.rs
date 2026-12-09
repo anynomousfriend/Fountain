@@ -1,5 +1,5 @@
 use crate::model::{
-    InkError, ListFilter, NotebookNode, NoteMetadata, SearchHit, SearchQuery, Status,
+    ListFilter, NoteMetadata, NotebookNode, PendropError, SearchHit, SearchQuery, Status,
     StatusBreakdown,
 };
 use rusqlite::types::Value as SqlValue;
@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 const TAG_SEP: char = '\x1f';
 
 const SCHEMA_SQL: &str = r#"
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS notes (
     snippet TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL DEFAULT '',
     tags_text TEXT NOT NULL DEFAULT '',
+    tags_raw TEXT NOT NULL DEFAULT '',
     mtime_ns INTEGER NOT NULL,
     size INTEGER NOT NULL,
     created_at TEXT NOT NULL,
@@ -74,9 +75,8 @@ END;
 "#;
 
 /// Cached file stat snapshot stored per note path for fast incremental sync.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CachedFileState {
-    pub id: String,
     pub mtime_ns: i64,
     pub size: i64,
 }
@@ -108,19 +108,20 @@ pub struct Database {
 
 impl Database {
     /// Open (or create) the SQLite index database at `path` and ensure schema is initialized.
-    pub fn open(path: &Path) -> Result<Self, InkError> {
-        if let Some(parent) = path.parent() {
+    pub fn open(path: &Path) -> Result<Self, PendropError> {
+        let already_exists = path.exists();
+        if !already_exists && let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
         let mut db = Self { conn };
-        db.configure_pragmas(true)?;
+        db.configure_pragmas(!already_exists)?;
         db.init_schema()?;
         Ok(db)
     }
 
     /// Open an isolated in-memory SQLite database (primarily for tests).
-    pub fn open_in_memory() -> Result<Self, InkError> {
+    pub fn open_in_memory() -> Result<Self, PendropError> {
         let conn = Connection::open_in_memory()?;
         let mut db = Self { conn };
         db.configure_pragmas(false)?;
@@ -128,19 +129,18 @@ impl Database {
         Ok(db)
     }
 
-    fn configure_pragmas(&mut self, use_wal: bool) -> Result<(), InkError> {
-        self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        if use_wal {
+    fn configure_pragmas(&mut self, set_wal: bool) -> Result<(), PendropError> {
+        self.conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        self.conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        if set_wal {
             let _: String = self
                 .conn
                 .query_row("PRAGMA journal_mode = WAL;", [], |row| row.get(0))?;
-            self.conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
         }
-        self.conn.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(())
     }
 
-    fn init_schema(&mut self) -> Result<(), InkError> {
+    fn init_schema(&mut self) -> Result<(), PendropError> {
         let existing_version: Option<String> = self
             .conn
             .query_row(
@@ -151,9 +151,11 @@ impl Database {
             .optional()
             .unwrap_or(None);
 
-        if let Some(ver) = existing_version
-            && ver != SCHEMA_VERSION
-        {
+        if existing_version.as_deref() == Some(SCHEMA_VERSION) {
+            return Ok(());
+        }
+
+        if existing_version.is_some() {
             self.conn.execute_batch(
                 "DROP TRIGGER IF EXISTS notes_ai;
                  DROP TRIGGER IF EXISTS notes_ad;
@@ -165,6 +167,10 @@ impl Database {
             )?;
         }
 
+        let _: String = self
+            .conn
+            .query_row("PRAGMA journal_mode = WAL;", [], |row| row.get(0))
+            .unwrap_or_default();
         self.conn.execute_batch(SCHEMA_SQL)?;
         self.conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
@@ -174,22 +180,35 @@ impl Database {
     }
 
     /// Begin a write transaction on the underlying SQLite connection.
-    pub fn transaction(&mut self) -> Result<Transaction<'_>, InkError> {
+    pub fn transaction(&mut self) -> Result<Transaction<'_>, PendropError> {
         Ok(self.conn.transaction()?)
     }
 
+    /// Load all `(id -> path)` pairs currently indexed in SQLite.
+    pub fn load_all_ids(&self) -> Result<HashMap<String, String>, PendropError> {
+        let mut stmt = self.conn.prepare("SELECT id, path FROM notes")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, path) = row?;
+            map.insert(id, path);
+        }
+        Ok(map)
+    }
+
     /// Load cached `(path -> CachedFileState)` map for incremental mtime checks.
-    pub fn load_cached_states(&self) -> Result<HashMap<String, CachedFileState>, InkError> {
+    pub fn load_cached_states(&self) -> Result<HashMap<String, CachedFileState>, PendropError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, id, mtime_ns, size FROM notes")?;
+            .prepare("SELECT path, mtime_ns, size FROM notes")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 CachedFileState {
-                    id: row.get(1)?,
-                    mtime_ns: row.get(2)?,
-                    size: row.get(3)?,
+                    mtime_ns: row.get(1)?,
+                    size: row.get(2)?,
                 },
             ))
         })?;
@@ -203,7 +222,7 @@ impl Database {
     }
 
     /// Insert or update a single note inside an immediate transaction.
-    pub fn upsert_note(&mut self, note: &NoteUpsert) -> Result<(), InkError> {
+    pub fn upsert_note(&mut self, note: &NoteUpsert) -> Result<(), PendropError> {
         let tx = self.conn.transaction()?;
         Self::upsert_note_tx(&tx, note)?;
         tx.commit()?;
@@ -211,7 +230,7 @@ impl Database {
     }
 
     /// Insert or update a note within an existing transaction.
-    pub fn upsert_note_tx(tx: &Transaction<'_>, note: &NoteUpsert) -> Result<(), InkError> {
+    pub fn upsert_note_tx(tx: &Transaction<'_>, note: &NoteUpsert) -> Result<(), PendropError> {
         // If another note previously lived at this relative path with a different ID, remove it first.
         tx.execute(
             "DELETE FROM notes WHERE path = ?1 AND id != ?2",
@@ -219,12 +238,13 @@ impl Database {
         )?;
 
         let tags_text = note.tags.join(" ");
+        let tags_raw = note.tags.join("\x1f");
         tx.execute(
             "INSERT INTO notes (
                 id, path, notebook, title, status, pinned,
-                tasks_total, tasks_done, snippet, body, tags_text,
+                tasks_total, tasks_done, snippet, body, tags_text, tags_raw,
                 mtime_ns, size, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(id) DO UPDATE SET
                 path = excluded.path,
                 notebook = excluded.notebook,
@@ -236,6 +256,7 @@ impl Database {
                 snippet = excluded.snippet,
                 body = excluded.body,
                 tags_text = excluded.tags_text,
+                tags_raw = excluded.tags_raw,
                 mtime_ns = excluded.mtime_ns,
                 size = excluded.size,
                 created_at = excluded.created_at,
@@ -252,6 +273,7 @@ impl Database {
                 note.snippet,
                 note.body,
                 tags_text,
+                tags_raw,
                 note.mtime_ns,
                 note.size,
                 note.created_at,
@@ -272,13 +294,13 @@ impl Database {
     }
 
     /// Delete a note by relative path inside an existing transaction.
-    pub fn delete_note_by_path_tx(tx: &Transaction<'_>, rel_path: &str) -> Result<usize, InkError> {
+    pub fn delete_note_by_path_tx(tx: &Transaction<'_>, rel_path: &str) -> Result<usize, PendropError> {
         let count = tx.execute("DELETE FROM notes WHERE path = ?1", [rel_path])?;
         Ok(count)
     }
 
     /// Delete a note by relative path.
-    pub fn delete_note_by_path(&mut self, rel_path: &str) -> Result<usize, InkError> {
+    pub fn delete_note_by_path(&mut self, rel_path: &str) -> Result<usize, PendropError> {
         let tx = self.conn.transaction()?;
         let deleted = Self::delete_note_by_path_tx(&tx, rel_path)?;
         tx.commit()?;
@@ -290,18 +312,16 @@ impl Database {
         &self,
         id_or_path: &str,
         notes_dir: Option<&Path>,
-    ) -> Result<NoteMetadata, InkError> {
+    ) -> Result<NoteMetadata, PendropError> {
         let needle = id_or_path.trim().trim_start_matches("./");
         if needle.is_empty() {
-            return Err(InkError::NotFound(id_or_path.to_string()));
+            return Err(PendropError::NotFound(id_or_path.to_string()));
         }
 
         let base_select = "SELECT
             n.id, n.path, n.notebook, n.title, n.status, n.pinned,
             n.tasks_done, n.tasks_total, n.snippet, n.created_at, n.updated_at,
-            (SELECT group_concat(tag, char(31)) FROM (
-                SELECT tag FROM note_tags WHERE note_id = n.id ORDER BY rowid
-            )) AS tags_joined
+            n.tags_raw
          FROM notes n ";
 
         // 1. Exact ULID match.
@@ -361,7 +381,7 @@ impl Database {
                         .map(|m| m.path.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    return Err(InkError::AmbiguousIdentifier(
+                    return Err(PendropError::AmbiguousIdentifier(
                         id_or_path.to_string(),
                         paths,
                     ));
@@ -369,7 +389,7 @@ impl Database {
             }
         }
 
-        Err(InkError::NotFound(id_or_path.to_string()))
+        Err(PendropError::NotFound(id_or_path.to_string()))
     }
 
     /// List notes matching filters, sorted with pinned notes first then `updated_at DESC`.
@@ -377,14 +397,12 @@ impl Database {
         &self,
         filter: &ListFilter,
         notes_dir: Option<&Path>,
-    ) -> Result<Vec<NoteMetadata>, InkError> {
+    ) -> Result<Vec<NoteMetadata>, PendropError> {
         let mut sql = String::from(
             "SELECT
                 n.id, n.path, n.notebook, n.title, n.status, n.pinned,
                 n.tasks_done, n.tasks_total, n.snippet, n.created_at, n.updated_at,
-                (SELECT group_concat(tag, char(31)) FROM (
-                    SELECT tag FROM note_tags WHERE note_id = n.id ORDER BY rowid
-                )) AS tags_joined
+                n.tags_raw
              FROM notes n
              WHERE 1=1",
         );
@@ -412,7 +430,7 @@ impl Database {
         &self,
         query: &SearchQuery,
         notes_dir: Option<&Path>,
-    ) -> Result<Vec<SearchHit>, InkError> {
+    ) -> Result<Vec<SearchHit>, PendropError> {
         let Some(fts_expr) = build_fts_query(&query.query, query.raw_fts) else {
             return Ok(Vec::new());
         };
@@ -421,9 +439,7 @@ impl Database {
             "SELECT
                 n.id, n.path, n.notebook, n.title, n.status, n.pinned,
                 n.tasks_done, n.tasks_total, n.snippet, n.created_at, n.updated_at,
-                (SELECT group_concat(tag, char(31)) FROM (
-                    SELECT tag FROM note_tags WHERE note_id = n.id ORDER BY rowid
-                )) AS tags_joined,
+                n.tags_raw,
                 bm25(notes_fts, 5.0, 1.0, 2.0) AS rank,
                 snippet(notes_fts, -1, '[', ']', '…', 18) AS match_snippet
              FROM notes_fts
@@ -467,7 +483,7 @@ impl Database {
         &self,
         workspace: Option<&str>,
         extra_dirs: &[String],
-    ) -> Result<NotebookNode, InkError> {
+    ) -> Result<NotebookNode, PendropError> {
         let mut sql = String::from(
             "SELECT notebook, status, COUNT(*) FROM notes WHERE 1=1",
         );

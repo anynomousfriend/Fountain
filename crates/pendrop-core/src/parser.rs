@@ -1,4 +1,4 @@
-use crate::model::{InkError, NoteFrontmatter, Status};
+use crate::model::{NoteFrontmatter, PendropError, Status};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::BTreeMap;
@@ -474,7 +474,7 @@ pub fn render_document(
     mapping: &Mapping,
     body: &str,
     line_ending: &str,
-) -> Result<String, InkError> {
+) -> Result<String, PendropError> {
     let yaml_raw = serde_yaml_ng::to_string(mapping)?;
     let yaml_trimmed = yaml_raw.trim_start_matches("---\n").trim_end();
     let yaml_normalized = if line_ending == "\r\n" {
@@ -499,7 +499,7 @@ pub fn render_document(
 }
 
 /// Render a newly created note with a clean blank line between frontmatter and body.
-pub fn render_new_note(fields: &NoteFrontmatter, body: &str) -> Result<String, InkError> {
+pub fn render_new_note(fields: &NoteFrontmatter, body: &str) -> Result<String, PendropError> {
     let mapping = build_frontmatter_mapping(None, fields);
     let normalized_body = if body.is_empty() {
         "\n".to_string()
@@ -516,10 +516,10 @@ pub fn patch_frontmatter_in_place(
     raw: &str,
     rel_path: &str,
     patch: &FrontmatterPatch,
-) -> Result<(String, NoteFrontmatter), InkError> {
+) -> Result<(String, NoteFrontmatter), PendropError> {
     let parsed = parse_note(raw, rel_path);
     if let FrontmatterState::Malformed(err) = &parsed.state {
-        return Err(InkError::InvalidInput(format!(
+        return Err(PendropError::InvalidInput(format!(
             "cannot update malformed YAML frontmatter in '{rel_path}': {err}"
         )));
     }
@@ -606,7 +606,7 @@ fn apply_fields_to_mapping(mapping: &mut Mapping, fields: &NoteFrontmatter) {
 pub fn mapping_to_json_map(
     mapping: Option<&Mapping>,
     fallback: &NoteFrontmatter,
-) -> Result<BTreeMap<String, serde_json::Value>, InkError> {
+) -> Result<BTreeMap<String, serde_json::Value>, PendropError> {
     if let Some(m) = mapping {
         let json_val = serde_json::to_value(m)?;
         if let serde_json::Value::Object(obj) = json_val {

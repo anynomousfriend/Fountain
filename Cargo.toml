@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ink-core",
-    "crates/ink-cli",
+    "crates/pendrop-core",
+    "crates/pendrop-cli",
 ]
 
 [workspace.package]

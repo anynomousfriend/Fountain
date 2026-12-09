@@ -36,7 +36,7 @@ impl fmt::Display for Status {
 }
 
 impl FromStr for Status {
-    type Err = InkError;
+    type Err = PendropError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -45,7 +45,7 @@ impl FromStr for Status {
             "completed" | "complete" | "done" => Ok(Status::Completed),
             "dropped" | "drop" => Ok(Status::Dropped),
             "none" | "" => Ok(Status::None),
-            other => Err(InkError::InvalidStatus(other.to_string())),
+            other => Err(PendropError::InvalidStatus(other.to_string())),
         }
     }
 }
@@ -139,7 +139,7 @@ impl StatusBreakdown {
     }
 }
 
-/// Hierarchical notebook tree node returned by `ink notebooks`.
+/// Hierarchical notebook tree node returned by `pendrop notebooks`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotebookNode {
     /// Leaf folder name (or `"root"` for top-level container when returned).
@@ -199,9 +199,9 @@ pub struct SearchQuery {
     pub raw_fts: bool,
 }
 
-/// Errors produced by `ink-core`.
+/// Errors produced by `pendrop-core`.
 #[derive(Debug, Error)]
-pub enum InkError {
+pub enum PendropError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
