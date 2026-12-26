@@ -199,6 +199,18 @@ pub struct SearchQuery {
     pub raw_fts: bool,
 }
 
+/// Snapshot of the last note state processed by an AI agent run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDispatchRecord {
+    pub note_id: String,
+    pub last_path: String,
+    pub last_content: String,
+    pub last_content_hash: String,
+    pub last_status: Status,
+    pub last_agent: String,
+    pub last_run_at: String,
+}
+
 /// Errors produced by `pendrop-core`.
 #[derive(Debug, Error)]
 pub enum PendropError {

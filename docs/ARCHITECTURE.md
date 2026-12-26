@@ -44,6 +44,7 @@ updated_at: "2026-01-15T11:30:00Z"
 - `notes`: Metadata, `body`, `tags_text`, `mtime_ns`, and `size` for sub-second incremental sync.
 - `note_tags`: Normalized `(note_id, tag)` pairs with `ON DELETE CASCADE`.
 - `notes_fts`: External-content FTS5 index over `(title, body, tags_text)` synchronized via `AFTER INSERT`, `AFTER DELETE`, and `AFTER UPDATE` SQLite triggers, supporting `bm25(notes_fts, 5.0, 1.0, 2.0)` ranking and `snippet()`.
+- `agent_dispatches`: Stores per-note `(last_content, last_content_hash, last_status, last_agent, last_run_at)` snapshots used by `pendrop watch` to compute feedback diffs and prevent self-trigger loops when agents update note context.
 
 ## Query & JSON Contract
 

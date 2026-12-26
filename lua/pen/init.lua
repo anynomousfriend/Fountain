@@ -1,3 +1,4 @@
+local agent = require("pen.agent")
 local config = require("pen.config")
 local picker = require("pen.picker")
 local rpc = require("pen.rpc")
@@ -37,6 +38,16 @@ local function register_keymaps(opts)
     vim.keymap.set("n", km.zen, function()
       M.zen()
     end, { desc = "Toggle Pen distraction-free mode" })
+  end
+  if km.agent and km.agent ~= false then
+    vim.keymap.set("n", km.agent, function()
+      M.agent()
+    end, { desc = "Toggle Pen AI agent runner pane" })
+  end
+  if km.ship and km.ship ~= false then
+    vim.keymap.set("n", km.ship, function()
+      M.ship()
+    end, { desc = "Dispatch current note to AI agent" })
   end
 
   local ok_wk, wk = pcall(require, "which-key")
@@ -86,6 +97,26 @@ function M.open(workspace)
   else
     ui.toggle()
   end
+  if ui.is_open() then
+    ui.ensure_live_timer()
+    local agent_opts = config.options.agent or {}
+    if agent_opts.auto_open then
+      agent.open({ focus = false })
+    end
+  end
+end
+
+function M.agent(stop_job)
+  ensure_setup()
+  agent.toggle(stop_job == true)
+  if agent.is_running() then
+    ui.ensure_live_timer()
+  end
+end
+
+function M.ship()
+  ensure_setup()
+  agent.ship_note(ui.active_note_path())
 end
 
 function M.search(opts)

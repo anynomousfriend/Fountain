@@ -4,8 +4,17 @@ M.defaults = {
   notes_dir = nil,
   db_path = nil,
   binary = nil,
+  project_dir = nil,
   icons = "nerd",
   preview_on_move = false,
+  agent = {
+    enabled = false,
+    auto_open = false,
+    name = nil,
+    cmd = nil,
+    width = nil,
+    debounce_ms = 1200,
+  },
   panes = {
     notebooks_width = 26,
     notes_width = 38,
@@ -16,6 +25,8 @@ M.defaults = {
     new = "<leader>pn",
     workspace = "<leader>pw",
     zen = "<leader>pz",
+    agent = "<leader>pa",
+    ship = "<leader>pS",
   },
 }
 
@@ -122,6 +133,32 @@ function M.resolved_notes_dir()
     data_home = vim.fn.expand("~/.local/share")
   end
   return vim.fn.fnamemodify(data_home .. "/pendrop/notes", ":p"):gsub("/+$", "")
+end
+
+--- Resolve the SQLite index path if explicitly configured or set in env.
+---@return string|nil
+function M.resolved_db_path()
+  if M.options.db_path and M.options.db_path ~= "" then
+    return vim.fn.fnamemodify(vim.fn.expand(M.options.db_path), ":p"):gsub("/+$", "")
+  end
+  local env_db = vim.env.PENDROP_DB_PATH
+  if env_db and env_db ~= "" then
+    return vim.fn.fnamemodify(vim.fn.expand(env_db), ":p"):gsub("/+$", "")
+  end
+  return nil
+end
+
+--- Resolve the project working directory for agent execution.
+---@return string
+function M.resolved_project_dir()
+  if M.options.project_dir and M.options.project_dir ~= "" then
+    return vim.fn.fnamemodify(vim.fn.expand(M.options.project_dir), ":p"):gsub("/+$", "")
+  end
+  local env_dir = vim.env.PENDROP_PROJECT_DIR
+  if env_dir and env_dir ~= "" then
+    return vim.fn.fnamemodify(vim.fn.expand(env_dir), ":p"):gsub("/+$", "")
+  end
+  return vim.fn.getcwd()
 end
 
 return M

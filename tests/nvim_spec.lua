@@ -173,6 +173,69 @@ end
 assert_true(err_count == 0, ":checkhealth pen reported errors: " .. vim.inspect(reports))
 assert_true(ok_count >= 3, ":checkhealth pen must report >=3 passing checks")
 
+-- 9. Verify tmux-style :PenAgent vertical split, :PenShip, and feedback diff dispatch.
+local agent = require("pen.agent")
+local capture_file = tmp_root .. "/agent_stdin.log"
+config.options.project_dir = tmp_root
+config.options.agent = {
+  enabled = true,
+  auto_open = false,
+  name = "custom",
+  cmd = { "sh", "-c", "cat > " .. vim.fn.shellescape(capture_file) },
+  width = 48,
+  debounce_ms = 50,
+  startup_delay_ms = 100,
+}
+
+vim.cmd("PenAgent")
+assert_true(agent.is_open() and agent.is_running(), ":PenAgent must open the split pane and start interactive process")
+
+-- Focusing the agent pane must have WinEnter/BufEnter auto-Terminal-mode autocmds and <C-w> exit maps.
+local agent_buf = nil
+for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  local b = vim.api.nvim_win_get_buf(win)
+  if vim.bo[b].buftype == "terminal" then
+    agent_buf = b
+    break
+  end
+end
+assert_true(agent_buf ~= nil, "agent split buffer must exist")
+local acs = vim.api.nvim_get_autocmds({ group = "PenAgentTerminal", buffer = agent_buf })
+assert_true(#acs >= 2, "agent buffer must register WinEnter/BufEnter terminal-mode autocmds")
+local tmaps = vim.api.nvim_buf_get_keymap(agent_buf, "t")
+local has_cwh = false
+for _, km in ipairs(tmaps) do
+  if km.lhs == "<C-W>h" or km.lhs == "<C-w>h" then
+    has_cwh = true
+  end
+end
+assert_true(has_cwh, "agent buffer must bind <C-w>h in terminal mode")
+
+vim.cmd("PenAgent!")
+assert_true(not agent.is_open() and not agent.is_running(), ":PenAgent! must close and stop agent process")
+
+vim.cmd("edit " .. vim.fn.fnameescape(work_note.abs_path))
+vim.cmd("PenShip")
+local ship_ok = vim.wait(4000, function()
+  if vim.fn.filereadable(capture_file) ~= 1 then
+    return false
+  end
+  local txt = table.concat(vim.fn.readfile(capture_file), "\n")
+  return txt:find("Read and implement", 1, true) ~= nil
+end, 50)
+assert_true(ship_ok, ":PenShip must reopen agent pane and send spec prompt directly")
+
+-- Append feedback and save with :w -> debounced BufWritePost must dispatch feedback diff into same pane.
+local cur_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(cur_buf, -1, -1, false, { "", "## Feedback", "- [ ] Add token revocation" })
+vim.cmd("silent write")
+local feedback_ok = vim.wait(4000, function()
+  local txt = table.concat(vim.fn.readfile(capture_file), "\n")
+  return txt:find("New feedback in", 1, true) ~= nil
+end, 50)
+assert_true(feedback_ok, ":w with new feedback must dispatch diff prompt into the live agent pane")
+vim.cmd("PenAgent!")
+
 -- Cleanup test tempdir.
 vim.fn.delete(tmp_root, "rf")
 print("pen.nvim headless suite PASSED (backend=" .. backend .. ", health_ok=" .. ok_count .. ")")

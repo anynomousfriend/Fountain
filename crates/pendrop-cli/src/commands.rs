@@ -1,9 +1,9 @@
-use crate::mcp;
+use crate::{agents, launcher, mcp, watch};
 use clap::{Args, Parser, Subcommand};
 use pendrop_core::db::Database;
 use pendrop_core::model::{ListFilter, NotebookNode, PendropError, SearchQuery, Status};
 use pendrop_core::sync::{
-    self, CreateNoteInput, PinMode, sanitize_notebook_subpath,
+    self, CreateNoteInput, PinMode, UpdateNoteInput, sanitize_notebook_subpath,
 };
 use pendrop_core::PendropConfig;
 use std::io::{self, Write};
@@ -11,9 +11,9 @@ use std::path::PathBuf;
 
 /// Minimal Markdown note-taking engine and MCP server.
 #[derive(Debug, Parser)]
-#[command(name = "pendrop", version, about = "Fast Markdown note-taking CLI and MCP server")]
+#[command(name = "pendrop", version, about = "Fast Markdown note-taking CLI, agentic project workspace, and MCP server")]
 pub struct Cli {
-    /// Override notes root directory (defaults to $PENDROP_NOTES_DIR or $XDG_DATA_HOME/pendrop/notes).
+    /// Override notes root directory (defaults to .pendrop/notes in project mode, or $PENDROP_NOTES_DIR / XDG).
     #[arg(long, global = true, value_name = "PATH")]
     pub notes_dir: Option<PathBuf>,
 
@@ -25,12 +25,43 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Select or override the AI agent CLI (`agy`, `opencode`, `pi`, `claude`, `codex`, `gemini`, `custom`, `none`).
+    #[arg(long, global = true, value_name = "NAME")]
+    pub agent: Option<String>,
+
+    /// Custom shell command or executable when using `--agent custom` (or overriding default command).
+    #[arg(long, global = true, value_name = "CMD")]
+    pub agent_cmd: Option<String>,
+
+    /// Prompt again to choose which installed AI agent to use for this folder.
+    #[arg(long, global = true)]
+    pub reselect: bool,
+
+    /// Launch only the terminal watcher without opening Neovim.
+    #[arg(long, global = true)]
+    pub no_nvim: bool,
+
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the project workspace (`.pendrop/notes`), select an AI agent, and launch Neovim + watcher.
+    Open(OpenArgs),
+
+    /// Watch active notes and dispatch specs/feedback changes to the selected AI agent.
+    Watch(WatchArgs),
+
+    /// Internal helper: compute diff/message and snapshot a note before sending to an interactive pane.
+    PrepareDispatch(PrepareDispatchArgs),
+
+    /// Internal helper: snapshot an externally modified note so agent context edits do not appear as user diffs.
+    Snapshot(SnapshotArgs),
+
+    /// Detect installed AI coding agent CLIs on $PATH.
+    Agents,
+
     /// Initialize notes directory, welcome note, and SQLite index (idempotent).
     Init,
 
@@ -46,6 +77,9 @@ pub enum Command {
     /// Create a new Markdown note with YAML frontmatter.
     New(NewArgs),
 
+    /// Update an existing note's body, appended context section, status, or tags.
+    Update(UpdateArgs),
+
     /// Update a note's status in-place without clobbering body content.
     SetStatus(SetStatusArgs),
 
@@ -60,6 +94,73 @@ pub enum Command {
 
     /// Start the Model Context Protocol server over stdio.
     Mcp(McpArgs),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct OpenArgs {
+    /// Target project folder (defaults to current working directory).
+    pub dir: Option<PathBuf>,
+
+    /// Launch Neovim with `-u NONE` (skip user config).
+    #[arg(long)]
+    pub clean_nvim: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WatchArgs {
+    /// Project working directory where the AI agent executes (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub project_dir: Option<PathBuf>,
+
+    /// Debounce window in milliseconds before dispatching after a file save.
+    #[arg(long, value_name = "MS")]
+    pub debounce_ms: Option<u64>,
+
+    /// Polling interval in milliseconds.
+    #[arg(long, default_value_t = 350, value_name = "MS")]
+    pub poll_ms: u64,
+
+    /// Run a single watch/dispatch pass and exit.
+    #[arg(long)]
+    pub once: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PrepareDispatchArgs {
+    /// Note ULID, relative path, or file path.
+    pub target: String,
+
+    /// Dispatch even if status is not `active`, body is empty, or snapshot is unchanged.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    /// Note ULID, relative path, or file path.
+    pub target: String,
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Note ULID, relative path, or unique filename.
+    pub target: String,
+
+    /// Replace the Markdown body content.
+    #[arg(long, value_name = "TEXT")]
+    pub body: Option<String>,
+
+    /// Append a Markdown section cleanly to the note body (e.g. `## Agent Context...`).
+    #[arg(long, value_name = "TEXT")]
+    pub append_section: Option<String>,
+
+    /// Update status (`active`, `on_hold`, `completed`, `dropped`, `none`).
+    #[arg(long, value_name = "STATUS")]
+    pub status: Option<String>,
+
+    /// Replace comma-separated tags.
+    #[arg(long, value_delimiter = ',', value_name = "TAGS")]
+    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
@@ -197,9 +298,106 @@ pub struct McpArgs {
 
 /// Execute the parsed CLI command and return exit status or error.
 pub fn run(cli: Cli) -> Result<(), PendropError> {
-    let config = PendropConfig::resolve(cli.notes_dir, cli.db_path)?;
+    let command = cli.command.unwrap_or_else(|| Command::Open(OpenArgs::default()));
 
-    match cli.command {
+    match command {
+        Command::Open(args) => {
+            return launcher::run_open(
+                cli.notes_dir,
+                cli.db_path,
+                launcher::LaunchOptions {
+                    dir: args.dir,
+                    agent: cli.agent,
+                    agent_cmd: cli.agent_cmd,
+                    reselect: cli.reselect,
+                    no_nvim: cli.no_nvim,
+                    clean_nvim: args.clean_nvim,
+                },
+            );
+        }
+        Command::Watch(args) => {
+            let project_dir = match args.project_dir {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            let project_dir = std::fs::canonicalize(&project_dir).unwrap_or(project_dir);
+            let default_notes = project_dir.join(".pendrop/notes");
+            let default_db = project_dir.join(".pendrop/index.db");
+            let cfg = if cli.notes_dir.is_some() || cli.db_path.is_some() {
+                PendropConfig::resolve(cli.notes_dir, cli.db_path)?
+            } else if default_notes.exists() || project_dir.join(".pendrop/config.json").exists() {
+                PendropConfig::from_paths(default_notes, default_db)
+            } else {
+                PendropConfig::resolve(None, None)?
+            };
+            let stats = watch::run_watch(
+                &cfg,
+                &watch::WatchOptions {
+                    project_dir,
+                    agent_override: cli.agent,
+                    agent_cmd_override: cli.agent_cmd,
+                    debounce_ms: args.debounce_ms,
+                    poll_ms: args.poll_ms,
+                    once: args.once,
+                    json_mode: cli.json,
+                },
+            )?;
+            if cli.json {
+                print_json(&serde_json::json!({
+                    "dispatched": stats.dispatched,
+                    "skipped_drafts": stats.skipped_drafts,
+                    "waiting_debounce": stats.waiting_debounce,
+                    "failed": stats.failed,
+                }))?;
+            }
+            return Ok(());
+        }
+        Command::Agents => {
+            let detected = agents::detect_installed_agents();
+            if cli.json {
+                print_json(&detected)?;
+            } else if detected.is_empty() {
+                emit_line("No known AI agent CLIs found on $PATH (checked: agy, opencode, pi, claude, codex, gemini).")?;
+            } else {
+                for item in &detected {
+                    emit_line(&format!("{} ({}) -> {}", item.id, item.display_name, item.path))?;
+                }
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let config = PendropConfig::resolve(cli.notes_dir, cli.db_path)?;
+    let is_agent_run = std::env::var_os("PENDROP_AGENT_RUN").is_some();
+
+    match command {
+        Command::Open(_) | Command::Watch(_) | Command::Agents => unreachable!(),
+        Command::PrepareDispatch(args) => {
+            let agent_name = cli.agent.unwrap_or_else(|| "interactive-agent".to_string());
+            let prepared = watch::prepare_interactive_dispatch(
+                &config,
+                &args.target,
+                &agent_name,
+                args.force,
+            )?;
+            if cli.json {
+                print_json(&prepared)?;
+            } else if let Some(msg) = prepared.message {
+                emit_line(&msg)?;
+            }
+        }
+        Command::Snapshot(args) => {
+            let mut db = open_and_sync(&config, false)?;
+            let _ = &mut db;
+            let agent_name = cli.agent.unwrap_or_else(|| "interactive-agent".to_string());
+            let snap = sync::record_agent_snapshot(&config, &db, &args.target, &agent_name)?;
+            if cli.json {
+                print_json(&snap)?;
+            } else {
+                emit_line(&format!("Snapshotted {}", snap.last_path))?;
+            }
+        }
         Command::Init => {
             let report = sync::init_vault(&config)?;
             if cli.json {
@@ -290,6 +488,9 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                     pinned: args.pin,
                 },
             )?;
+            if is_agent_run {
+                let _ = sync::record_agent_snapshot(&config, &db, &created.id, "cli-agent");
+            }
             if cli.json {
                 print_json(&created)?;
             } else if let Some(abs) = &created.abs_path {
@@ -298,10 +499,39 @@ pub fn run(cli: Cli) -> Result<(), PendropError> {
                 emit_line(&created.path)?;
             }
         }
+        Command::Update(args) => {
+            let status = parse_opt_status(args.status)?;
+            let mut db = open_and_sync(&config, false)?;
+            let updated = sync::update_note(
+                &config,
+                &mut db,
+                &args.target,
+                UpdateNoteInput {
+                    body: args.body,
+                    append_section: args.append_section,
+                    status,
+                    tags: args.tags,
+                },
+            )?;
+            if is_agent_run {
+                let _ = sync::record_agent_snapshot(&config, &db, &updated.metadata.id, "cli-agent");
+            }
+            if cli.json {
+                print_json(&updated)?;
+            } else {
+                emit_line(&format!(
+                    "Updated {} (status={})",
+                    updated.metadata.path, updated.metadata.status
+                ))?;
+            }
+        }
         Command::SetStatus(args) => {
             let status = args.status.parse::<Status>()?;
             let mut db = open_and_sync(&config, false)?;
             let updated = sync::set_note_status(&config, &mut db, &args.target, status)?;
+            if is_agent_run {
+                let _ = sync::record_agent_snapshot(&config, &db, &updated.id, "cli-agent");
+            }
             if cli.json {
                 print_json(&updated)?;
             } else {

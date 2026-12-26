@@ -52,3 +52,16 @@ vim.api.nvim_create_user_command("PenZen", function()
 end, {
   desc = "Toggle distraction-free mode inside the Pen workspace",
 })
+
+vim.api.nvim_create_user_command("PenAgent", function(cmd)
+  require("pen").agent(cmd.bang)
+end, {
+  bang = true,
+  desc = "Toggle the integrated AI agent runner pane (:PenAgent! stops background watcher)",
+})
+
+vim.api.nvim_create_user_command("PenShip", function()
+  require("pen").ship()
+end, {
+  desc = "Save and immediately dispatch the active note to the selected AI agent",
+})

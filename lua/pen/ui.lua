@@ -6,6 +6,8 @@ local M = {}
 local NS_LEFT = vim.api.nvim_create_namespace("pen_ui_left")
 local NS_MID = vim.api.nvim_create_namespace("pen_ui_mid")
 local AUGROUP = vim.api.nvim_create_augroup("PenSyncAutocmds", { clear = true })
+local LIVE_TIMER = nil
+local LAST_WATCH_SIG = nil
 
 local S = {
   tabpage = nil,
@@ -452,20 +454,45 @@ local function selected_mid_note()
   return idx and S.mid_notes[idx] or nil
 end
 
+function M.active_note_path()
+  if S.active_note_path and S.active_note_path ~= "" then
+    return S.active_note_path
+  end
+  local selected = nil
+  if is_valid_win(S.win_mid) then
+    local row = vim.api.nvim_win_get_cursor(S.win_mid)[1]
+    local idx = S.mid_line_to_idx[row]
+    selected = idx and S.mid_notes[idx] or nil
+  end
+  return selected and selected.abs_path or nil
+end
+
 function M.close()
   if not M.is_open() then
     return
   end
+  local ok_agent, agent = pcall(require, "pen.agent")
   local tab_nr = vim.api.nvim_tabpage_get_number(S.tabpage)
   if #vim.api.nvim_list_tabpages() > 1 then
+    if ok_agent then
+      agent.close(true)
+    end
     vim.cmd("tabclose " .. tab_nr)
   else
+    if ok_agent then
+      agent.close(true)
+    end
     if is_valid_win(S.win_left) then
       pcall(vim.api.nvim_win_close, S.win_left, true)
     end
     if is_valid_win(S.win_mid) then
       pcall(vim.api.nvim_win_close, S.win_mid, true)
     end
+  end
+  if LIVE_TIMER then
+    LIVE_TIMER:stop()
+    LIVE_TIMER:close()
+    LIVE_TIMER = nil
   end
   S.tabpage = nil
   S.win_left = nil
@@ -869,6 +896,81 @@ local function is_inside_notes_dir(file_path)
   return real_file:sub(1, #real_root + 1) == real_root .. "/"
 end
 
+local function watch_signature()
+  local parts = {}
+  local notes_dir = config.resolved_notes_dir()
+  local st_dir = vim.uv.fs_stat(notes_dir)
+  if st_dir and st_dir.mtime then
+    table.insert(parts, tostring(st_dir.mtime.sec) .. ":" .. tostring(st_dir.mtime.nsec))
+  end
+  if vim.fn.isdirectory(notes_dir) == 1 then
+    for name, kind in vim.fs.dir(notes_dir, { depth = 8 }) do
+      if not name:match("^%.") and not name:match("/%.") then
+        if kind == "directory" or (kind == "file" and name:match("%.md$")) then
+          local st = vim.uv.fs_stat(notes_dir .. "/" .. name)
+          if st and st.mtime then
+            table.insert(parts, name .. "=" .. tostring(st.mtime.sec) .. ":" .. tostring(st.mtime.nsec) .. ":" .. tostring(st.size))
+          end
+        end
+      end
+    end
+  end
+  if config.options.db_path and config.options.db_path ~= "" then
+    local db = vim.fn.expand(config.options.db_path)
+    for _, p in ipairs({ db, db .. "-wal" }) do
+      local st = vim.uv.fs_stat(p)
+      if st and st.mtime then
+        table.insert(parts, tostring(st.mtime.sec) .. ":" .. tostring(st.mtime.nsec) .. ":" .. tostring(st.size))
+      end
+    end
+  end
+  return table.concat(parts, "|")
+end
+
+local function poll_external_note_updates()
+  local notes_dir = config.resolved_notes_dir()
+  local real_root = vim.uv.fs_realpath(notes_dir) or notes_dir
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local real_file = vim.uv.fs_realpath(name) or name
+        if real_file:sub(1, #real_root + 1) == real_root .. "/" then
+          pcall(vim.cmd, "silent! checktime " .. buf)
+        end
+      end
+    end
+  end
+
+  if M.is_open() then
+    local sig = watch_signature()
+    if sig ~= "" and sig ~= LAST_WATCH_SIG then
+      LAST_WATCH_SIG = sig
+      M.refresh()
+    end
+  end
+end
+
+function M.ensure_live_timer()
+  if LIVE_TIMER then
+    return
+  end
+  LAST_WATCH_SIG = watch_signature()
+  LIVE_TIMER = vim.uv.new_timer()
+  if LIVE_TIMER then
+    LIVE_TIMER:start(
+      1000,
+      1000,
+      vim.schedule_wrap(function()
+        local ok_agent, agent = pcall(require, "pen.agent")
+        if M.is_open() or (ok_agent and agent.is_running()) then
+          poll_external_note_updates()
+        end
+      end)
+    )
+  end
+end
+
 --- Configure BufWritePost auto-sync and FocusGained reload for files inside notes_dir.
 function M.setup_autocmds()
   vim.api.nvim_clear_autocmds({ group = AUGROUP })
@@ -883,16 +985,54 @@ function M.setup_autocmds()
             M.refresh()
           end
         end)
+        local ok_agent, agent = pcall(require, "pen.agent")
+        if ok_agent and config.options.agent and config.options.agent.enabled then
+          agent.on_user_save(ev.file)
+        end
       end
     end,
   })
 
-  vim.api.nvim_create_autocmd({ "FocusGained", "BufEnter" }, {
+  vim.api.nvim_create_autocmd("FileChangedShellPost", {
     group = AUGROUP,
     pattern = "*.md",
     callback = function(ev)
       if is_inside_notes_dir(ev.file) then
-        pcall(vim.cmd, "checktime " .. ev.buf)
+        local ok_agent, agent = pcall(require, "pen.agent")
+        if ok_agent and agent.is_running() then
+          agent.snapshot_external(ev.file, function()
+            if M.is_open() then
+              M.refresh()
+            end
+          end)
+        else
+          rpc.sync(false, function(err)
+            if not err and M.is_open() then
+              M.refresh()
+            end
+          end)
+        end
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {
+    group = AUGROUP,
+    pattern = "*.md",
+    callback = function(ev)
+      if is_inside_notes_dir(ev.file) then
+        vim.bo[ev.buf].autoread = true
+        pcall(vim.cmd, "silent! checktime " .. ev.buf)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("FocusGained", {
+    group = AUGROUP,
+    pattern = "*.md",
+    callback = function(ev)
+      if is_inside_notes_dir(ev.file) then
+        pcall(vim.cmd, "silent! checktime " .. ev.buf)
       end
     end,
   })

@@ -1,0 +1,53 @@
+*fountain.txt*   Fountain.nvim — Markdown notes and agent workspace
+
+COMMANDS                                                    *fountain*
+
+:Fountain [notebook]     Toggle the workspace or open a notebook subtree.
+:FountainNew [title]     Create a note. Omit the title to choose a notebook.
+:FountainSearch [query]  Search the workspace. Submit an empty query to reset.
+:FountainSync            Refresh the list and library from disk.
+:FountainZen             Hide or restore the side panels.
+:FountainAgent           Choose an installed agent or toggle its terminal.
+:FountainAgent!          Stop the agent.
+:FountainSend [request]  Save the displayed note and submit its path and your
+                         request to the terminal. Omit the request to enter it.
+
+MOUSE AND KEYS                                              *fountain-mouse*
+
+Click a sidebar row to filter the cards. The disclosure arrow folds a notebook.
+Click a card title to edit, the star to pin, its status for a menu, a tag to
+filter, or the ellipsis for other actions. Click a menu item or press Enter.
+Escape cancels a menu. Fountain enables mouse input while the tab is active
+if needed. The terminal must support mouse input.
+
+In either panel, Enter activates a row, / searches, n creates, r refreshes,
+a toggles the agent, S sends the displayed note, z hides the panels and q
+closes Fountain. In the library Tab folds a notebook. On a card use p to pin,
+s for status, t for tags or m for the menu. Use CTRL-W h/j/k/l between splits.
+In the terminal use CTRL-\ CTRL-N to enter Normal mode.
+
+CONFIGURATION                                               *fountain-setup*
+
+Setup is optional. Example >
+    require("fountain").setup({
+      notes_dir = vim.fn.expand("~/Documents/Notes"),
+      project_dir = vim.fn.getcwd(),
+      panes = { notebooks_width = 26, notes_width = 38 },
+      agent = { cmd = { "codex" }, startup_delay_ms = 2500 },
+    })
+<
+The project directory defaults to the working directory at setup. An existing
+.pendrop/notes directory there takes precedence over the shared pendrop vault.
+Explicit notes_dir or PENDROP_NOTES_DIR overrides this choice. Set db_path to
+override the SQLite cache and binary to select a specific pendrop executable.
+
+Omit agent.cmd for interactive discovery of agy, opencode, pi, claude, codex or
+gemini. A custom command is an argument list. Fountain starts the CLI in the
+project directory. The CLI needs permission to read the note path. Authenticate
+the CLI first. Replies appear in the terminal. Ask for file edits explicitly.
+Set agent.horizontal to true for a lower split or false for a right split.
+By default the agent opens below when fewer than 145 columns are available.
+
+Highlight links: FountainSelected (Visual), FountainButton (Special).
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

@@ -1,7 +1,7 @@
 use pendrop_core::db::Database;
-use pendrop_core::model::{PendropError, SearchQuery, Status};
+use pendrop_core::model::{ListFilter, PendropError, SearchQuery, Status};
 use pendrop_core::sync::{
-    self, CreateNoteInput, sanitize_notebook_subpath,
+    self, CreateNoteInput, UpdateNoteInput, sanitize_notebook_subpath,
 };
 use pendrop_core::PendropConfig;
 use serde_json::{Value, json};
@@ -232,6 +232,40 @@ fn handle_tools_list() -> Value {
                     "properties": {},
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "list_notes",
+                "description": "List notes in a notebook or across the vault, filtered optionally by notebook, status, or tag.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "notebook": { "type": "string", "description": "Optional notebook path filter (empty string for root)" },
+                        "recursive": { "type": "boolean", "description": "Include descendant sub-notebooks when filtering by notebook (default true)" },
+                        "status": status_schema,
+                        "tag": { "type": "string", "description": "Optional exact tag filter" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "update_note",
+                "description": "Update an existing note's body, append a context/progress section, or update status/tags in-place.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id_or_path": { "type": "string", "description": "Note ULID, relative path, or unique filename" },
+                        "body": { "type": "string", "description": "Replace full Markdown body content" },
+                        "append_section": { "type": "string", "description": "Append a Markdown section (such as ## Agent Context) cleanly to the end of the body" },
+                        "status": status_schema,
+                        "tags": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional replacement tags list"
+                        }
+                    },
+                    "required": ["id_or_path"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -264,8 +298,10 @@ fn handle_tools_call(
         "search_notes" => exec_search_notes(config, db, workspace, &args),
         "read_note" => exec_read_note(config, db, workspace, &args),
         "create_note" => exec_create_note(config, db, workspace, &args),
+        "update_note" => exec_update_note(config, db, workspace, &args),
         "update_note_status" => exec_update_note_status(config, db, workspace, &args),
         "list_notebooks" => exec_list_notebooks(config, db, workspace),
+        "list_notes" => exec_list_notes(config, db, workspace, &args),
         other => return Err((-32602, format!("unknown tool: {other}"))),
     };
 
@@ -369,24 +405,7 @@ fn exec_create_note(
         Some(st) => st.parse::<Status>()?,
         None => Status::None,
     };
-    let tags = match args.get("tags") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => {
-            let mut parsed = Vec::with_capacity(items.len());
-            for item in items {
-                let s = item.as_str().ok_or_else(|| {
-                    return_param_err_placeholder("parameter 'tags' must contain strings".into())
-                })?;
-                parsed.push(s.to_string());
-            }
-            parsed
-        }
-        Some(_) => {
-            return Err(return_param_err_placeholder(
-                "parameter 'tags' must be an array of strings".into(),
-            ));
-        }
-    };
+    let tags = optional_str_array(args, "tags")?.unwrap_or_default();
 
     let requested_nb = optional_str(args, "notebook")?
         .map(|s| sanitize_notebook_subpath(&s))
@@ -418,7 +437,76 @@ fn exec_create_note(
             pinned: false,
         },
     )?;
+    if std::env::var_os("PENDROP_AGENT_RUN").is_some() {
+        let _ = sync::record_agent_snapshot(config, db, &created.id, "mcp-agent");
+    }
     Ok(serde_json::to_value(created)?)
+}
+
+fn optional_str_array(args: &Value, key: &str) -> Result<Option<Vec<String>>, PendropError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item.as_str().ok_or_else(|| {
+                    return_param_err_placeholder(format!("parameter '{key}' must contain strings"))
+                })?;
+                parsed.push(s.to_string());
+            }
+            Ok(Some(parsed))
+        }
+        Some(_) => Err(return_param_err_placeholder(format!(
+            "parameter '{key}' must be an array of strings"
+        ))),
+    }
+}
+
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, PendropError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(return_param_err_placeholder(format!(
+            "parameter '{key}' must be a boolean"
+        ))),
+    }
+}
+
+fn exec_update_note(
+    config: &PendropConfig,
+    db: &mut Database,
+    workspace: Option<&str>,
+    args: &Value,
+) -> Result<Value, PendropError> {
+    let id_or_path = required_str(args, "id_or_path")?;
+    let body = optional_str(args, "body")?;
+    let append_section = optional_str(args, "append_section")?;
+    let status = match optional_str(args, "status")? {
+        Some(st) => Some(st.parse::<Status>()?),
+        None => None,
+    };
+    let tags = optional_str_array(args, "tags")?;
+
+    if workspace.is_some() {
+        let meta = db.resolve_note(&id_or_path, Some(&config.notes_dir))?;
+        ensure_in_workspace(&meta.notebook, workspace)?;
+    }
+
+    let updated = sync::update_note(
+        config,
+        db,
+        &id_or_path,
+        UpdateNoteInput {
+            body,
+            append_section,
+            status,
+            tags,
+        },
+    )?;
+    if std::env::var_os("PENDROP_AGENT_RUN").is_some() {
+        let _ = sync::record_agent_snapshot(config, db, &updated.metadata.id, "mcp-agent");
+    }
+    Ok(serde_json::to_value(updated)?)
 }
 
 fn exec_update_note_status(
@@ -437,6 +525,9 @@ fn exec_update_note_status(
     }
 
     let updated = sync::set_note_status(config, db, &id_or_path, status)?;
+    if std::env::var_os("PENDROP_AGENT_RUN").is_some() {
+        let _ = sync::record_agent_snapshot(config, db, &updated.id, "mcp-agent");
+    }
     Ok(serde_json::to_value(updated)?)
 }
 
@@ -447,6 +538,36 @@ fn exec_list_notebooks(
 ) -> Result<Value, PendropError> {
     let tree = sync::list_notebooks_with_dirs(config, db, workspace)?;
     Ok(serde_json::to_value(tree)?)
+}
+
+fn exec_list_notes(
+    config: &PendropConfig,
+    db: &Database,
+    workspace: Option<&str>,
+    args: &Value,
+) -> Result<Value, PendropError> {
+    let notebook = match optional_str(args, "notebook")? {
+        Some(nb) => Some(sanitize_notebook_subpath(&nb)?),
+        None => None,
+    };
+    let recursive = optional_bool(args, "recursive")?.unwrap_or(true);
+    let status = match optional_str(args, "status")? {
+        Some(st) => Some(st.parse::<Status>()?),
+        None => None,
+    };
+    let tag = optional_str(args, "tag")?;
+
+    let notes = db.list_notes(
+        &ListFilter {
+            workspace: workspace.map(str::to_string),
+            notebook,
+            recursive,
+            status,
+            tag,
+        },
+        Some(&config.notes_dir),
+    )?;
+    Ok(serde_json::to_value(notes)?)
 }
 
 fn ensure_in_workspace(notebook: &str, workspace: Option<&str>) -> Result<(), PendropError> {

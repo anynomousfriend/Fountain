@@ -143,3 +143,59 @@ fn rejects_path_traversal_cleanly() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("error"));
 }
+
+#[test]
+fn prepare_dispatch_and_snapshot_track_feedback_diffs() {
+    let tmp = TempDir::new().unwrap();
+    let pendrop_dir = tmp.path().join(".pendrop");
+    let notes_dir = pendrop_dir.join("notes");
+    let db_path = pendrop_dir.join("index.db");
+
+    let created = run_pendrop_json(
+        &notes_dir,
+        &db_path,
+        &[
+            "new",
+            "API Spec",
+            "--notebook",
+            "specs",
+            "--status",
+            "active",
+            "--body",
+            "# API Spec\n- [ ] Build GET /health\n",
+        ],
+    );
+    let abs = created["abs_path"].as_str().unwrap();
+
+    // First dispatch produces initial spec message.
+    let d1 = run_pendrop_json(&notes_dir, &db_path, &["prepare-dispatch", abs]);
+    assert_eq!(d1["dispatch"], true);
+    assert_eq!(d1["mode"], "spec");
+    assert!(d1["message"].as_str().unwrap().contains("Read and implement"));
+
+    // Unchanged save skips dispatch.
+    let d2 = run_pendrop_json(&notes_dir, &db_path, &["prepare-dispatch", abs]);
+    assert_eq!(d2["dispatch"], false);
+
+    // Simulated external agent update (including marking completed) + snapshot must NOT generate user diff.
+    let mut raw = fs::read_to_string(abs).unwrap();
+    raw.push_str("\n## Agent Context\nImplemented /health.\n");
+    fs::write(abs, &raw).unwrap();
+    let _ = run_pendrop_json(&notes_dir, &db_path, &["set-status", abs, "completed"]);
+    let snap = run_pendrop_json(&notes_dir, &db_path, &["snapshot", abs]);
+    assert_eq!(snap["last_path"], "specs/api-spec.md");
+
+    // Subsequent user feedback on the completed note auto-reactivates it and produces clean diff.
+    let mut after_complete = fs::read_to_string(abs).unwrap();
+    after_complete.push_str("\n## Feedback\nAdd metrics endpoint.\n");
+    fs::write(abs, &after_complete).unwrap();
+    let d3 = run_pendrop_json(&notes_dir, &db_path, &["prepare-dispatch", abs]);
+    assert_eq!(d3["dispatch"], true);
+    assert_eq!(d3["reactivated"], true);
+    assert_eq!(d3["status"], "active");
+    assert_eq!(d3["mode"], "feedback");
+    let diff_md = fs::read_to_string(pendrop_dir.join("last-diff.md")).unwrap();
+    assert!(diff_md.contains("+ ## Feedback"));
+    assert!(diff_md.contains("+ Add metrics endpoint."));
+    assert!(!diff_md.contains("+ ## Agent Context"));
+}

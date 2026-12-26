@@ -97,7 +97,9 @@ fn mcp_stdio_end_to_end_protocol_and_all_five_tools() {
             "read_note",
             "create_note",
             "update_note_status",
-            "list_notebooks"
+            "list_notebooks",
+            "list_notes",
+            "update_note",
         ]
     );
 
@@ -187,6 +189,43 @@ fn mcp_stdio_end_to_end_protocol_and_all_five_tools() {
         serde_json::from_str(nb_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(tree["note_count"], 1);
     assert_eq!(tree["status_counts"]["completed"], 1);
+
+    // 7b. list_notes
+    let list_resp = client.call(&json!({
+        "jsonrpc": "2.0",
+        "id": 70,
+        "method": "tools/call",
+        "params": {
+            "name": "list_notes",
+            "arguments": { "notebook": "work", "recursive": true, "status": "completed" }
+        }
+    }));
+    assert_eq!(list_resp["result"]["isError"], false);
+    let listed_notes: Value =
+        serde_json::from_str(list_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed_notes.as_array().unwrap().len(), 1);
+    assert_eq!(listed_notes[0]["id"], note_id);
+
+    // 7c. update_note (append context section + flip status back to active)
+    let ctx_resp = client.call(&json!({
+        "jsonrpc": "2.0",
+        "id": 71,
+        "method": "tools/call",
+        "params": {
+            "name": "update_note",
+            "arguments": {
+                "id_or_path": note_id,
+                "append_section": "## Agent Context\nVerified JSON-RPC schema.",
+                "status": "active"
+            }
+        }
+    }));
+    assert_eq!(ctx_resp["result"]["isError"], false);
+    let ctx_doc: Value =
+        serde_json::from_str(ctx_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ctx_doc["status"], "active");
+    assert!(ctx_doc["body"].as_str().unwrap().contains("## Agent Context"));
+    assert!(ctx_doc["body"].as_str().unwrap().contains("Use stdio JSON-RPC"));
 
     // 8. Non-existent note produces isError=true tool response without crashing server.
     let missing_resp = client.call(&json!({

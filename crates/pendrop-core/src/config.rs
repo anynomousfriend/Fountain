@@ -161,14 +161,18 @@ fn paths_match(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Compute a 16-char lowercase hex SHA-256 prefix.
-pub fn short_sha256(bytes: &[u8]) -> String {
+/// Compute full lowercase hex SHA-256 digest.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest
         .iter()
-        .take(8)
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
+}
+
+/// Compute a 16-char lowercase hex SHA-256 prefix.
+pub fn short_sha256(bytes: &[u8]) -> String {
+    sha256_hex(bytes).chars().take(16).collect()
 }
 
 #[cfg(test)]

@@ -56,7 +56,17 @@ and keeps the SQLite cache in sync asynchronously on `:w`.
                                                                     *:PenZen*
 :PenZen
     Toggle distraction-free mode inside the Pen tabpage by hiding/restoring
-    the notebook and note list sidebars.
+    the notebook, note list, and agent runner sidebars.
+
+                                                                   *:PenAgent*
+:PenAgent[!]
+    Toggle the tmux-style vertical split pane running the interactive AI CLI
+    directly (`agy`, `opencode`, `pi`, etc.). Pass `!` to stop the process.
+
+                                                                    *:PenShip*
+:PenShip
+    Save the active note, set status to `active`, and trigger immediate agent
+    dispatch bypassing the debounce window.
 
                                                                 *:checkhealth*
 :checkhealth pen
@@ -72,6 +82,8 @@ Global default keymaps (overridable via `opts.keymaps`):
     `<leader>pn`    Create new note (`:PenNew`)
     `<leader>pw`    Select workspace (`:PenWorkspace`)
     `<leader>pz`    Toggle distraction-free mode (`:PenZen`)
+    `<leader>pa`    Toggle AI agent runner pane (`:PenAgent`)
+    `<leader>pS`    Save and ship active note to agent (`:PenShip`)
 
 Left Pane (Notebooks):
     `<CR>`          Apply filter / open notebook
@@ -102,8 +114,17 @@ Default `require("pen").setup(opts)` options: >lua
       notes_dir = nil,        -- Override $PENDROP_NOTES_DIR / XDG notes dir
       db_path = nil,          -- Override SQLite index path
       binary = nil,           -- Explicit path to `pendrop` binary
+      project_dir = nil,      -- Working directory for AI agent execution
       icons = "nerd",         -- "nerd" | "ascii" | custom icon table
       preview_on_move = false,
+      agent = {
+        enabled = false,
+        auto_open = false,
+        name = nil,
+        cmd = nil,
+        width = nil,
+        debounce_ms = 1200,
+      },
       panes = {
         notebooks_width = 26,
         notes_width = 38,
@@ -114,6 +135,8 @@ Default `require("pen").setup(opts)` options: >lua
         new = "<leader>pn",
         workspace = "<leader>pw",
         zen = "<leader>pz",
+        agent = "<leader>pa",
+        ship = "<leader>pS",
       },
     })
 <
@@ -122,8 +145,8 @@ Default `require("pen").setup(opts)` options: >lua
 5. MCP INTEGRATION                                                 *pen-mcp*
 
 Run `pendrop mcp` (or `pendrop mcp --workspace <notebook>`) to expose
-`search_notes`, `read_note`, `create_note`, `update_note_status`, and
-`list_notebooks` over stdio JSON-RPC 2.0 to Claude Code, Cursor, or other
-MCP clients.
+`search_notes`, `read_note`, `create_note`, `update_note`,
+`update_note_status`, `list_notebooks`, and `list_notes` over stdio
+JSON-RPC 2.0 to Claude Code, Cursor, or other MCP clients.
 
 vim:tw=78:ts=8:ft=help:norl:

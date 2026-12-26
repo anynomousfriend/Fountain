@@ -1,12 +1,13 @@
-use crate::config::{PendropConfig, short_sha256};
+use crate::config::{PendropConfig, sha256_hex, short_sha256};
 use crate::db::{CachedFileState, Database, NoteUpsert, normalize_notebook_path, normalize_rel_path};
 use crate::model::{
-    NoteDocument, NoteFrontmatter, NoteMetadata, NotebookNode, PendropError, Status, SyncReport,
-    SyncWarning,
+    AgentDispatchRecord, NoteDocument, NoteFrontmatter, NoteMetadata, NotebookNode, PendropError,
+    Status, SyncReport, SyncWarning,
 };
 use crate::parser::{
-    self, FrontmatterPatch, FrontmatterState, ParsedNote, mapping_to_json_map, normalize_tags,
-    patch_frontmatter_in_place, render_new_note,
+    self, FrontmatterPatch, FrontmatterState, ParsedNote, append_body_section,
+    mapping_to_json_map, normalize_tags, patch_frontmatter_in_place, patch_note_in_place,
+    render_new_note,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -55,9 +56,41 @@ pub struct DeleteReport {
     pub hard_deleted: bool,
 }
 
+/// Input payload for updating an existing note's content or metadata.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateNoteInput {
+    pub body: Option<String>,
+    pub append_section: Option<String>,
+    pub status: Option<Status>,
+    pub tags: Option<Vec<String>>,
+}
+
 /// Initialize the notes directory, optional welcome note, and SQLite index idempotently.
 pub fn init_vault(config: &PendropConfig) -> Result<InitReport, PendropError> {
+    init_vault_with_mode(config, false)
+}
+
+/// Initialize a project-local `.pendrop/` vault with `specs/` & `feedback/` notebooks
+/// and an informational `welcome.md` (`status: none` so it does not auto-dispatch).
+pub fn init_project_vault(config: &PendropConfig) -> Result<InitReport, PendropError> {
+    init_vault_with_mode(config, true)
+}
+
+fn init_vault_with_mode(config: &PendropConfig, project_mode: bool) -> Result<InitReport, PendropError> {
     fs::create_dir_all(&config.notes_dir)?;
+    if project_mode {
+        fs::create_dir_all(config.notes_dir.join("specs"))?;
+        fs::create_dir_all(config.notes_dir.join("feedback"))?;
+        if let Some(pendrop_dir) = config.notes_dir.parent() {
+            let gitignore = pendrop_dir.join(".gitignore");
+            if !gitignore.exists() {
+                write_atomic(
+                    &gitignore,
+                    b"index.db\nindex.db-shm\nindex.db-wal\nboot.lua\nlast-diff.md\ntrigger\nruns/\n",
+                )?;
+            }
+        }
+    }
     let mut created_welcome = false;
 
     let has_any_markdown = WalkDir::new(&config.notes_dir)
@@ -72,20 +105,30 @@ pub fn init_vault(config: &PendropConfig) -> Result<InitReport, PendropError> {
         let welcome_fm = NoteFrontmatter {
             id: ulid::Ulid::generate().to_string(),
             title: "Welcome to pendrop".to_string(),
-            status: Status::Active,
+            status: if project_mode { Status::None } else { Status::Active },
             tags: vec!["welcome".to_string(), "guide".to_string()],
             pinned: true,
             created_at: now.clone(),
             updated_at: now,
         };
-        let welcome_body = concat!(
-            "# Welcome to pendrop\n\n",
-            "Your Markdown notes live here as plain `.md` files with YAML frontmatter.\n\n",
-            "## Quick Checklist\n",
-            "- [x] Initialize vault and SQLite FTS5 index\n",
-            "- [ ] Press `<CR>` on a note or run `:PenSearch` to jump anywhere\n",
-            "- [ ] Organize notes inside nested folders (notebooks)\n",
-        );
+        let welcome_body = if project_mode {
+            concat!(
+                "# Welcome to pendrop\n\n",
+                "Write specs or feedback notes inside `specs/` or `feedback/`.\n\n",
+                "- Any note with `status: active` and content below its heading triggers your selected AI agent on `:w`.\n",
+                "- Edit the same note to append feedback; only the diff since the last run is highlighted to the agent.\n",
+                "- Agents can update the note's checkboxes and `## Agent Context` without re-triggering a loop.\n",
+            )
+        } else {
+            concat!(
+                "# Welcome to pendrop\n\n",
+                "Your Markdown notes live here as plain `.md` files with YAML frontmatter.\n\n",
+                "## Quick Checklist\n",
+                "- [x] Initialize vault and SQLite FTS5 index\n",
+                "- [ ] Press `<CR>` on a note or run `:PenSearch` to jump anywhere\n",
+                "- [ ] Organize notes inside nested folders (notebooks)\n",
+            )
+        };
         let content = render_new_note(&welcome_fm, welcome_body)?;
         write_atomic(&config.notes_dir.join("welcome.md"), content.as_bytes())?;
         created_welcome = true;
@@ -552,6 +595,89 @@ pub fn set_note_pinned(
     })
 }
 
+/// Update a note's body, appended context section, status, or tags in-place.
+pub fn update_note(
+    config: &PendropConfig,
+    db: &mut Database,
+    id_or_path: &str,
+    input: UpdateNoteInput,
+) -> Result<NoteDocument, PendropError> {
+    let meta = db.resolve_note(id_or_path, Some(&config.notes_dir))?;
+    let abs_path = config.notes_dir.join(&meta.path);
+    let raw = fs::read_to_string(&abs_path)?;
+    let parsed_prev = parser::parse_note(&raw, &meta.path);
+
+    let next_body = if let Some(body) = input.body {
+        Some(body)
+    } else if let Some(section) = input.append_section {
+        Some(append_body_section(&parsed_prev.body, &section))
+    } else {
+        None
+    };
+
+    let patch = FrontmatterPatch {
+        status: input.status,
+        tags: input.tags.map(normalize_tags),
+        updated_at: Some(now_rfc3339()),
+        ..Default::default()
+    };
+
+    let (rendered, fm) = patch_note_in_place(&raw, &meta.path, &patch, next_body.as_deref())?;
+    write_atomic(&abs_path, rendered.as_bytes())?;
+
+    let stat = fs::metadata(&abs_path)?;
+    let (mtime_ns, size) = stat_signature(&stat);
+    let parsed = parser::parse_note(&rendered, &meta.path);
+
+    let upsert = upsert_from_parsed(
+        fm.id,
+        meta.path.clone(),
+        meta.notebook,
+        parsed,
+        mtime_ns,
+        size,
+        fm.created_at,
+        fm.updated_at,
+    );
+    db.upsert_note(&upsert)?;
+
+    read_note(config, db, &meta.path)
+}
+
+/// Build canonical snapshot text and SHA-256 hex digest for dispatch change detection.
+pub fn canonical_note_snapshot(doc: &NoteDocument) -> (String, String) {
+    let snapshot = format!(
+        "Title: {}\nTags: {}\n\n{}",
+        doc.metadata.title.trim(),
+        doc.metadata.tags.join(", "),
+        doc.body.trim_end()
+    );
+    let hash = sha256_hex(snapshot.as_bytes());
+    (snapshot, hash)
+}
+
+/// Snapshot a note's post-agent state in `agent_dispatches` so agent edits do not self-trigger.
+pub fn record_agent_snapshot(
+    config: &PendropConfig,
+    db: &Database,
+    id_or_path: &str,
+    agent_name: &str,
+) -> Result<AgentDispatchRecord, PendropError> {
+    let doc = read_note(config, db, id_or_path)?;
+    let (last_content, last_content_hash) = canonical_note_snapshot(&doc);
+    let record = AgentDispatchRecord {
+        note_id: doc.metadata.id,
+        last_path: doc.metadata.path,
+        last_content,
+        last_content_hash,
+        last_status: doc.metadata.status,
+        last_agent: agent_name.to_string(),
+        last_run_at: now_rfc3339(),
+    };
+    db.upsert_agent_dispatch(&record)?;
+    Ok(record)
+}
+
 fn mutate_note_frontmatter<F>(
     config: &PendropConfig,
     db: &mut Database,
@@ -952,5 +1078,56 @@ mod tests {
         assert!(!deleted.hard_deleted);
         assert!(cfg.notes_dir.join(deleted.trashed_to.unwrap()).exists());
         assert!(!cfg.notes_dir.join(&created.path).exists());
+    }
+
+    #[test]
+    fn updates_note_context_and_records_agent_snapshot() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = PendropConfig::from_paths(
+            tmp.path().join(".pendrop/notes"),
+            tmp.path().join(".pendrop/index.db"),
+        );
+        let init = init_project_vault(&cfg).unwrap();
+        assert!(init.created_welcome_note);
+        assert!(cfg.notes_dir.join("specs").is_dir());
+        assert!(cfg.notes_dir.join("feedback").is_dir());
+        assert!(tmp.path().join(".pendrop/.gitignore").is_file());
+
+        let mut db = Database::open(&cfg.db_path).unwrap();
+        let welcome = read_note(&cfg, &db, "welcome.md").unwrap();
+        assert_eq!(welcome.metadata.status, Status::None);
+
+        let created = create_note(
+            &cfg,
+            &mut db,
+            CreateNoteInput {
+                title: "Build Auth".into(),
+                body: "# Build Auth\n- [ ] Add login endpoint\n".into(),
+                notebook: Some("specs".into()),
+                status: Status::Active,
+                tags: vec!["api".into()],
+                pinned: false,
+            },
+        )
+        .unwrap();
+
+        let updated = update_note(
+            &cfg,
+            &mut db,
+            &created.id,
+            UpdateNoteInput {
+                append_section: Some("## Agent Context\nImplemented `POST /login`.".into()),
+                status: Some(Status::Completed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.metadata.status, Status::Completed);
+        assert!(updated.body.contains("- [ ] Add login endpoint"));
+        assert!(updated.body.contains("## Agent Context"));
+
+        let snap = record_agent_snapshot(&cfg, &db, &created.id, "opencode").unwrap();
+        let loaded = db.get_agent_dispatch(&created.id).unwrap().unwrap();
+        assert_eq!(loaded, snap);
     }
 }

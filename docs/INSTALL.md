@@ -1,3 +1,14 @@
+# Install Fountain.nvim
+
+See [Fountain setup and first steps](../README.md) for the plugin. To try a checkout with a clean Neovim configuration, run these commands from the repository root.
+
+```sh
+cargo build --release --locked
+nvim -u NONE --cmd 'set runtimepath^=.' -c 'runtime plugin/fountain.lua' -c Fountain
+```
+
+The following instructions are for the older Pen interface, which shares the Rust helper and note format. Use one interface per Neovim session.
+
 # Installation & Setup (`pendrop` + `pen.nvim`)
 
 ## Prerequisites
@@ -14,7 +25,7 @@ Add this single plugin spec to your LazyVim / `lazy.nvim` configuration:
 
 ```lua
 {
-  "your-org/pendrop",
+  "anynomousfriend/Fountain",
   build = "cargo build --release",
   config = function()
     require("pen").setup()
@@ -26,7 +37,7 @@ Or if testing from a local checkout:
 
 ```lua
 {
-  dir = "/home/subhankar/Projects/fountain",
+  dir = vim.fn.expand("~/Projects/Fountain"),
   name = "pen.nvim",
   build = "cargo build --release",
   config = function()

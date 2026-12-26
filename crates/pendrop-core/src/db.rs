@@ -1,6 +1,6 @@
 use crate::model::{
-    ListFilter, NoteMetadata, NotebookNode, PendropError, SearchHit, SearchQuery, Status,
-    StatusBreakdown,
+    AgentDispatchRecord, ListFilter, NoteMetadata, NotebookNode, PendropError, SearchHit,
+    SearchQuery, Status, StatusBreakdown,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
@@ -72,6 +72,16 @@ CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE OF title, body, tags_text ON 
     INSERT INTO notes_fts(rowid, title, body, tags_text)
     VALUES (new.rowid, new.title, new.body, new.tags_text);
 END;
+
+CREATE TABLE IF NOT EXISTS agent_dispatches (
+    note_id TEXT PRIMARY KEY,
+    last_path TEXT NOT NULL,
+    last_content TEXT NOT NULL,
+    last_content_hash TEXT NOT NULL,
+    last_status TEXT NOT NULL,
+    last_agent TEXT NOT NULL,
+    last_run_at TEXT NOT NULL
+);
 "#;
 
 /// Cached file stat snapshot stored per note path for fast incremental sync.
@@ -152,6 +162,17 @@ impl Database {
             .unwrap_or(None);
 
         if existing_version.as_deref() == Some(SCHEMA_VERSION) {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_dispatches (
+                    note_id TEXT PRIMARY KEY,
+                    last_path TEXT NOT NULL,
+                    last_content TEXT NOT NULL,
+                    last_content_hash TEXT NOT NULL,
+                    last_status TEXT NOT NULL,
+                    last_agent TEXT NOT NULL,
+                    last_run_at TEXT NOT NULL
+                );",
+            )?;
             return Ok(());
         }
 
@@ -533,6 +554,59 @@ impl Database {
         }
 
         Ok(build_notebook_tree(&counts, norm_ws.as_deref()))
+    }
+
+    /// Look up the latest agent dispatch snapshot for `note_id`.
+    pub fn get_agent_dispatch(
+        &self,
+        note_id: &str,
+    ) -> Result<Option<AgentDispatchRecord>, PendropError> {
+        self.conn
+            .query_row(
+                "SELECT note_id, last_path, last_content, last_content_hash, last_status, last_agent, last_run_at
+                 FROM agent_dispatches WHERE note_id = ?1",
+                [note_id],
+                |row| {
+                    let status_str: String = row.get(4)?;
+                    Ok(AgentDispatchRecord {
+                        note_id: row.get(0)?,
+                        last_path: row.get(1)?,
+                        last_content: row.get(2)?,
+                        last_content_hash: row.get(3)?,
+                        last_status: status_str.parse::<Status>().unwrap_or(Status::None),
+                        last_agent: row.get(5)?,
+                        last_run_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(PendropError::from)
+    }
+
+    /// Record or update the post-run snapshot for a dispatched note.
+    pub fn upsert_agent_dispatch(&self, rec: &AgentDispatchRecord) -> Result<(), PendropError> {
+        self.conn.execute(
+            "INSERT INTO agent_dispatches (
+                note_id, last_path, last_content, last_content_hash, last_status, last_agent, last_run_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(note_id) DO UPDATE SET
+                last_path = excluded.last_path,
+                last_content = excluded.last_content,
+                last_content_hash = excluded.last_content_hash,
+                last_status = excluded.last_status,
+                last_agent = excluded.last_agent,
+                last_run_at = excluded.last_run_at",
+            params![
+                rec.note_id,
+                rec.last_path,
+                rec.last_content,
+                rec.last_content_hash,
+                rec.last_status.as_str(),
+                rec.last_agent,
+                rec.last_run_at,
+            ],
+        )?;
+        Ok(())
     }
 }
 

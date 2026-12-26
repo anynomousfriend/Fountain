@@ -1,5 +1,8 @@
+mod agents;
 mod commands;
+mod launcher;
 mod mcp;
+mod watch;
 
 use clap::Parser;
 use commands::Cli;

@@ -517,6 +517,16 @@ pub fn patch_frontmatter_in_place(
     rel_path: &str,
     patch: &FrontmatterPatch,
 ) -> Result<(String, NoteFrontmatter), PendropError> {
+    patch_note_in_place(raw, rel_path, patch, None)
+}
+
+/// Update frontmatter fields and optionally replace the Markdown body while preserving unknown YAML keys.
+pub fn patch_note_in_place(
+    raw: &str,
+    rel_path: &str,
+    patch: &FrontmatterPatch,
+    body_override: Option<&str>,
+) -> Result<(String, NoteFrontmatter), PendropError> {
     let parsed = parse_note(raw, rel_path);
     if let FrontmatterState::Malformed(err) = &parsed.state {
         return Err(PendropError::InvalidInput(format!(
@@ -555,7 +565,15 @@ pub fn patch_frontmatter_in_place(
         apply_fields_to_mapping(&mut mapping, &fields);
     }
 
-    let body = if matches!(parsed.state, FrontmatterState::Missing) && !parsed.body.is_empty() && !parsed.body.starts_with('\n') {
+    let body = if let Some(new_body) = body_override {
+        if new_body.is_empty() {
+            parsed.line_ending.to_string()
+        } else if new_body.starts_with('\n') || new_body.starts_with("\r\n") {
+            new_body.to_string()
+        } else {
+            format!("{}{}", parsed.line_ending, new_body)
+        }
+    } else if matches!(parsed.state, FrontmatterState::Missing) && !parsed.body.is_empty() && !parsed.body.starts_with('\n') {
         format!("{}{}", parsed.line_ending, parsed.body)
     } else {
         parsed.body
@@ -563,6 +581,132 @@ pub fn patch_frontmatter_in_place(
 
     let rendered = render_document(&mapping, &body, parsed.line_ending)?;
     Ok((rendered, fields))
+}
+
+/// Append a Markdown section cleanly to an existing note body without duplicating blank lines.
+pub fn append_body_section(existing_body: &str, section: &str) -> String {
+    let clean_section = section.trim_matches(|c| c == '\r' || c == '\n');
+    let clean_existing = existing_body.trim_end_matches(|c| c == '\r' || c == '\n');
+    if clean_existing.trim().is_empty() {
+        format!("\n{clean_section}\n")
+    } else {
+        format!("{clean_existing}\n\n{clean_section}\n")
+    }
+}
+
+/// Return true if a note body contains specification content beyond a solitary `# <title>` placeholder.
+pub fn has_spec_content(title: &str, body: &str) -> bool {
+    let non_empty: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return false;
+    }
+    if non_empty.len() == 1
+        && let Some(heading) = non_empty[0].strip_prefix("# ")
+    {
+        return !heading.trim().eq_ignore_ascii_case(title.trim());
+    }
+    true
+}
+
+/// Compute a readable unified-style line diff between `previous` and `current`.
+pub fn compute_line_diff(previous: &str, current: &str) -> String {
+    if previous == current {
+        return String::new();
+    }
+    let old_lines: Vec<&str> = previous.lines().collect();
+    let new_lines: Vec<&str> = current.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    let mut ops: Vec<(char, &str)> = Vec::new();
+
+    if old_mid.len() * new_mid.len() <= 250_000 {
+        let m = old_mid.len();
+        let n = new_mid.len();
+        let mut dp = vec![0usize; (m + 1) * (n + 1)];
+        let stride = n + 1;
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * stride + j] = if old_mid[i] == new_mid[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
+        }
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < m && j < n {
+            if old_mid[i] == new_mid[j] {
+                ops.push((' ', old_mid[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                ops.push(('-', old_mid[i]));
+                i += 1;
+            } else {
+                ops.push(('+', new_mid[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(('-', old_mid[i]));
+            i += 1;
+        }
+        while j < n {
+            ops.push(('+', new_mid[j]));
+            j += 1;
+        }
+    } else {
+        for l in old_mid {
+            ops.push(('-', l));
+        }
+        for l in new_mid {
+            ops.push(('+', l));
+        }
+    }
+
+    let mut out = String::new();
+    let ctx_before_start = prefix.saturating_sub(2);
+    for l in &old_lines[ctx_before_start..prefix] {
+        out.push_str("  ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    for (kind, line) in ops {
+        out.push(kind);
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    let suf_start = old_lines.len() - suffix;
+    let ctx_after_end = (suf_start + 2).min(old_lines.len());
+    for l in &old_lines[suf_start..ctx_after_end] {
+        out.push_str("  ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }
 
 fn apply_fields_to_mapping(mapping: &mut Mapping, fields: &NoteFrontmatter) {
@@ -712,5 +856,21 @@ custom_author: "subhankar"
         let parsed = parse_note(raw, "hr.md");
         assert_eq!(parsed.state, FrontmatterState::Missing);
         assert_eq!(parsed.title, "Heading After Horizontal Rule");
+    }
+
+    #[test]
+    fn spec_content_and_line_diff_handle_drafts_and_feedback() {
+        assert!(!has_spec_content("Only A Title", ""));
+        assert!(!has_spec_content("Only A Title", "\n# Only A Title\n\n"));
+        assert!(has_spec_content("frontend", "# Build a navbar\n"));
+        assert!(has_spec_content("Title", "# Title\n\nBuild an auth API.\n"));
+        assert!(has_spec_content("Title", "Just one spec line without heading"));
+
+        let prev = "# Auth\n- [x] Setup\n";
+        let curr = "# Auth\n- [x] Setup\n\n## Feedback\n- [ ] Add rate limiting\n";
+        let diff = compute_line_diff(prev, curr);
+        assert!(diff.contains("+ ## Feedback"));
+        assert!(diff.contains("+ - [ ] Add rate limiting"));
+        assert!(compute_line_diff(curr, curr).is_empty());
     }
 }
